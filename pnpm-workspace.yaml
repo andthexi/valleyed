@@ -1,7 +1,13 @@
-autoInstallPeers: false
 allowBuilds:
-    esbuild: false
+    esbuild: true
+
 minimumReleaseAge: 1440
 minimumReleaseAgeExclude:
-    - prettier@3.10.1
-    - xi-configs@0.1.0
+    - xi-configs
+
+autoInstallPeers: false
+
+nodeVersion: 24.11.0
+engineStrict: true
+strictPeerDependencies: false
+enablePrePostScripts: true
