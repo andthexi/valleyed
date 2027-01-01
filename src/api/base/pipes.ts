@@ -13,11 +13,27 @@ import type {
 	PipeOutput,
 } from './types'
 
+type PipeInternalState = {
+	prev?: Pipe<any, any>
+	compiled?: PipeCompiledFn<any>
+}
+
+const pipeStates = new WeakMap<Pipe<any, any>, PipeInternalState>()
+
+function getPipeState(pipe: Pipe<any, any>): PipeInternalState {
+	let state = pipeStates.get(pipe)
+	if (!state) {
+		state = {}
+		pipeStates.set(pipe, state)
+	}
+	return state
+}
+
 export function walk<T>(pipe: Pipe<any, any>, init: T, nodeFn: (cur: Pipe<any, any>, acc: T) => T) {
 	let acc: T = init
 	const pipes: Pipe<any, any>[] = [pipe]
 	while (pipe) {
-		const prev = pipe.prev
+		const prev = pipeStates.get(pipe)?.prev
 		if (!prev) break
 		pipes.push(prev)
 		pipe = prev
@@ -41,7 +57,7 @@ export function validate<T extends Pipe<any, any>>(
 	input: unknown,
 ): { value: PipeOutput<T>; valid: true } | { error: PipeError; valid: false } {
 	try {
-		const fn = pipe.__compiled ?? compile(pipe)
+		const fn = pipeStates.get(pipe)?.compiled ?? compile(pipe)
 		const res = fn(input) as ReturnType<PipeCompiledFn<T>>
 		return res instanceof PipeError ? { error: res, valid: false } : { value: res, valid: true }
 	} catch (error) {
@@ -78,32 +94,54 @@ export function compile<T extends Pipe<any, any>>(pipe: T, opts: { allErrors?: b
 		`	throw PipeError.root('unhandled root validation', ${inputStr})`,
 		`}`,
 	]
-	pipe.__compiled = new Function(contextStr, 'PipeError', allLines.join('\n'))(context, PipeError)
-	return pipe.__compiled!
+	const compiled = new Function(contextStr, 'PipeError', allLines.join('\n'))(context, PipeError) as PipeCompiledFn<T>
+	getPipeState(pipe).compiled = compiled
+	return compiled
 }
 
-export function standard<I, O>(
-	compile: Pipe<I, O>['compile'],
+function clonePipe<I, O>(pipe: Pipe<I, O>, prev: Pipe<any, any>): Pipe<I, O> {
+	const state = pipeStates.get(pipe)
+	const clonedPrev = state?.prev ? clonePipe(state.prev, prev) : prev
+	return createPipe<I, O>(
+		pipe.compile,
+		{
+			context: pipe.context,
+			schema: pipe.schema,
+		},
+		clonedPrev,
+	)
+}
+
+function createPipe<I, O>(
+	compileFn: Pipe<I, O>['compile'],
 	config: {
-		context?: Context
+		context?: () => Context
 		schema?: (context: Context) => JsonSchemaBuilder
 	} = {},
+	prev?: Pipe<any, any>,
 ): Pipe<I, O> {
+	const state: PipeInternalState = { prev }
 	const piper: Pipe<I, O> = {
-		context: () => config.context ?? ({} as any),
+		context: () => config.context?.() ?? ({} as any),
 		schema: (context: Context) => config.schema?.(context) ?? ({} as any),
 		pipe: (...entries: Entry<any, any>[]) => {
-			delete piper.__compiled
-			let pipe = piper
+			let pipe: Pipe<any, any> = piper
 			for (const cur of entries) {
-				const p = typeof cur === 'function' ? define(cur, config) : cur
-				p.prev = pipe
-				pipe = p
+				if (typeof cur === 'function') {
+					const next = define(cur, {
+						context: config.context?.(),
+						schema: config.schema,
+					})
+					getPipeState(next).prev = pipe
+					pipe = next
+				} else {
+					pipe = clonePipe(cur, pipe)
+				}
 			}
 			return pipe
 		},
-		compile,
-		'~standard': {
+		compile: compileFn,
+		'~standard': Object.freeze<Pipe<I, O>['~standard']>({
 			version: 1,
 			vendor: 'valleyed',
 			validate(value) {
@@ -116,9 +154,35 @@ export function standard<I, O>(
 					})),
 				}
 			},
-		},
+		}),
 	}
-	return piper
+	Object.defineProperties(piper, {
+		prev: {
+			get: () => state.prev,
+			enumerable: false,
+			configurable: false,
+		},
+		__compiled: {
+			get: () => state.compiled,
+			enumerable: false,
+			configurable: false,
+		},
+	})
+	pipeStates.set(piper, state)
+	return Object.freeze(piper)
+}
+
+export function standard<I, O>(
+	compile: Pipe<I, O>['compile'],
+	config: {
+		context?: Context
+		schema?: (context: Context) => JsonSchemaBuilder
+	} = {},
+): Pipe<I, O> {
+	return createPipe(compile, {
+		context: config.context ? () => config.context! : undefined,
+		schema: config.schema,
+	})
 }
 
 export function define<I, O>(

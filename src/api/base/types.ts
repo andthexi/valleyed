@@ -92,6 +92,6 @@ export interface Pipe<I, O> extends StandardSchemaV1<I, O> {
 		names: { input: string; context: string; path: string },
 		opts: { rootContext: Context; failEarly: boolean; path: string; wrapError: PipeErrorHandler },
 	) => Arrayable<string | ReturnType<PipeErrorHandler>>
-	prev?: Pipe<any, any>
-	__compiled?: PipeCompiledFn<any>
+	readonly prev?: Pipe<any, any>
+	readonly __compiled?: PipeCompiledFn<any>
 }
